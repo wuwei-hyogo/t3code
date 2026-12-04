@@ -1,7 +1,7 @@
 import type { ChangeEvent, CSSProperties } from "react";
 import { useRef, useState, useSyncExternalStore } from "react";
 import { ImageIcon, Trash2Icon } from "lucide-react";
-import { msg, useGT, useMessages } from "gt-react";
+import { msg, useGT, useMessages, type Msg } from "gt-react";
 import {
   type AppSkinFit,
   DEFAULT_APP_SKIN_FIT,
@@ -25,12 +25,12 @@ import { SettingResetButton, SettingsRow, SettingsSection } from "./settingsLayo
 import { useSearchableSetting } from "./settingsSearch";
 import { useScopedSettings, useUpdateScopedSettings } from "./useScopedSettings";
 
-const FIT_LABELS: Record<AppSkinFit, string> = {
-  cover: msg("Fill", { $context: "skin image fills the window and may be cropped" }),
-  contain: msg("Fit", { $context: "skin image fits inside the window without cropping" }),
-  fill: msg("Stretch", { $context: "skin image is stretched to the window size" }),
-  center: msg("Center", { $context: "skin image keeps its size in the middle of the window" }),
-  tile: msg("Tile", { $context: "skin image repeats across the window" }),
+const FIT_LABELS: Record<AppSkinFit, string | Msg> = {
+  cover: msg({ context: "skin image fills the window and may be cropped" })`Fill`,
+  contain: msg({ context: "skin image fits inside the window without cropping" })`Fit`,
+  fill: msg({ context: "skin image is stretched to the window size" })`Stretch`,
+  center: msg({ context: "skin image keeps its size in the middle of the window" })`Center`,
+  tile: msg({ context: "skin image repeats across the window" })`Tile`,
 };
 
 const FIT_ORDER: ReadonlyArray<AppSkinFit> = ["cover", "contain", "fill", "center", "tile"];
@@ -76,7 +76,7 @@ export function AppSkinSection() {
       toastManager.add(
         stackedThreadToast({
           type: "error",
-          title: gt("Couldn’t use this image"),
+          title: gt`Couldn’t use this image`,
           description: m(FAILURE_MESSAGES[result.reason]),
         }),
       );
@@ -91,20 +91,18 @@ export function AppSkinSection() {
       toastManager.add(
         stackedThreadToast({
           type: "error",
-          title: gt("Couldn’t remove skin"),
-          description: gt("Try again."),
+          title: gt`Couldn’t remove skin`,
+          description: gt`Try again.`,
         }),
       );
     }
   };
 
   return (
-    <SettingsSection id="appearance-skin" title={gt("Skin")}>
+    <SettingsSection id="appearance-skin" title={gt`Skin`}>
       <SettingsRow
         {...searchableSetting("app-skin")}
-        description={gt(
-          "Show your own picture behind the app on this device. PNG, JPEG, GIF, WebP, AVIF, and BMP images up to 32 MB work.",
-        )}
+        description={gt`Show your own picture behind the app on this device. PNG, JPEG, GIF, WebP, AVIF, and BMP images up to 32 MB work.`}
         control={
           <div className="flex w-full items-center justify-end gap-2 sm:w-auto">
             {skin ? (
@@ -129,11 +127,11 @@ export function AppSkinSection() {
               onClick={() => fileInputRef.current?.click()}
             >
               <ImageIcon />
-              {skin ? gt("Change image") : gt("Choose image")}
+              {skin ? gt`Change image` : gt`Choose image`}
             </Button>
             {skin ? (
               <Button
-                aria-label={gt("Remove skin")}
+                aria-label={gt`Remove skin`}
                 disabled={isBusy}
                 size="icon-sm"
                 variant="ghost-destructive"
@@ -148,12 +146,12 @@ export function AppSkinSection() {
       {skin ? (
         <>
           <SettingsRow
-            title={gt("Image fit")}
-            description={gt("Choose how the image fills the window.")}
+            title={gt`Image fit`}
+            description={gt`Choose how the image fills the window.`}
             resetAction={
               settings.appSkinFit !== DEFAULT_APP_SKIN_FIT ? (
                 <SettingResetButton
-                  ariaLabel={gt("Reset image fit to default")}
+                  ariaLabel={gt`Reset image fit to default`}
                   onClick={() => updateSettings({ appSkinFit: DEFAULT_APP_SKIN_FIT })}
                 />
               ) : null
@@ -166,7 +164,7 @@ export function AppSkinSection() {
                     if (isAppSkinFit(value)) updateSettings({ appSkinFit: value });
                   }}
                 >
-                  <SelectTrigger size="sm" className="w-full min-w-0" aria-label={gt("Image fit")}>
+                  <SelectTrigger size="sm" className="w-full min-w-0" aria-label={gt`Image fit`}>
                     <SelectValue>{m(FIT_LABELS[settings.appSkinFit])}</SelectValue>
                   </SelectTrigger>
                   <SelectPopup align="end" alignItemWithTrigger={false}>
@@ -181,14 +179,12 @@ export function AppSkinSection() {
             }
           />
           <SettingsRow
-            title={gt("Tint")}
-            description={gt(
-              "Cover the image with the theme color. Higher values keep text easier to read.",
-            )}
+            title={gt`Tint`}
+            description={gt`Cover the image with the theme color. Higher values keep text easier to read.`}
             resetAction={
               settings.appSkinVeil !== DEFAULT_APP_SKIN_VEIL ? (
                 <SettingResetButton
-                  ariaLabel={gt("Reset tint to default")}
+                  ariaLabel={gt`Reset tint to default`}
                   onClick={() => updateSettings({ appSkinVeil: DEFAULT_APP_SKIN_VEIL })}
                 />
               ) : null
@@ -202,7 +198,7 @@ export function AppSkinSection() {
                   {settings.appSkinVeil}%
                 </output>
                 <input
-                  aria-label={gt("Tint")}
+                  aria-label={gt`Tint`}
                   className="settings-slider min-w-0 flex-1"
                   id="app-skin-veil"
                   max={MAX_APP_SKIN_VEIL}
