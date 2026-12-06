@@ -3,6 +3,7 @@ const { spawnSync } = require("node:child_process");
 const path = require("node:path");
 const fs = require("node:fs");
 const os = require("node:os");
+const { setTimeout: sleep } = require("node:timers/promises");
 
 // afterPack runs before signing and installer creation, against the final ASAR layout.
 module.exports = async ({ appOutDir, electronPlatformName, arch, packager }) => {
@@ -68,5 +69,21 @@ module.exports = async ({ appOutDir, electronPlatformName, arch, packager }) => 
   }
   if (result.status !== 0)
     throw new Error(`Server compile cache generation failed: ${result.error || result.stderr}`);
+  if (electronPlatformName === "win32") await untilLeftAlone(executable);
   console.log("[server-compile-cache] Prepared server bytecode with packaged Electron");
 };
+
+// Fork: about half a second after an unsigned exe exits, Windows (real-time protection) opens it
+// for a second. electron-builder edits the exe next, and fails with EBUSY if it lands on that.
+async function untilLeftAlone(executable) {
+  const giveUp = Date.now() + 20_000;
+  let quietSince = Date.now();
+  while (Date.now() - quietSince < 2_000 && Date.now() < giveUp) {
+    try {
+      fs.closeSync(fs.openSync(executable, "r+"));
+    } catch {
+      quietSince = Date.now();
+    }
+    await sleep(50);
+  }
+}
