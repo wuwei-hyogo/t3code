@@ -83,6 +83,7 @@ const buildTimeRelayClientTracing = {
   ),
 } as const;
 
+/** @public Fork: nothing calls this now that relay traces stay on the machine. */
 export function resolveRelayClientTracingConfig(
   env: Readonly<Record<string, string | undefined>> = process.env,
   fallback = buildTimeRelayClientTracing,
