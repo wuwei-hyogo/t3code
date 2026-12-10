@@ -34,18 +34,28 @@ import {
 /** The repository URL a change request, commit or page URL is in; else the value itself. */
 function repositoryUrlOf(value: string): string {
   const changeRequest = sourceControlClients.parseChangeRequestUrl(value);
-  if (changeRequest !== null) return changeRequest.link.repositoryUrl;
+  if (changeRequest !== null) {
+    const { repositoryUrl } = changeRequest.link;
+    return sourceControlClients.repositoryUrlFromPage(repositoryUrl) ?? repositoryUrl;
+  }
   const commit = sourceControlClients.parseCommitUrl(value);
   if (commit !== null) {
     const url = new URL(value);
     const depth = commit.link.repository.split("/").length;
-    return `${url.origin}/${url.pathname.split("/").filter(Boolean).slice(0, depth).join("/")}`;
+    const repositoryUrl = `${url.origin}/${url.pathname.split("/").filter(Boolean).slice(0, depth).join("/")}`;
+    // Only a move to another host applies, as from Cursor Origin's web pages to its git host. A
+    // same-host page route could cut a repository path that contains `src/branch/`.
+    const gitHostUrl = sourceControlClients.repositoryUrlFromPage(repositoryUrl);
+    return gitHostUrl !== null && new URL(gitHostUrl).host !== url.host
+      ? gitHostUrl
+      : repositoryUrl;
   }
   return sourceControlClients.repositoryUrlFromPage(value) ?? value;
 }
 
 // Only the host knows how deep its repository paths go, so a path is a repository when the host
-// reads a change request built below it as that repository's. A deeper page never passes.
+// reads a change request built below it as that repository's, by path or by the repository URL it
+// gives back (TanStack Source reads `@owner/name` as `owner/name`). A deeper page never passes.
 function isRepositoryRoot(kind: string, host: string, path: string, webUrl: string): boolean {
   const changeRequestUrl = sourceControlClients
     .find(kind)
@@ -53,7 +63,11 @@ function isRepositoryRoot(kind: string, host: string, path: string, webUrl: stri
   const parsed = changeRequestUrl
     ? sourceControlClients.parseChangeRequestUrl(changeRequestUrl)
     : null;
-  return parsed !== null && parsed.link.repository === canonicalRepositoryPath(path);
+  return (
+    parsed !== null &&
+    (parsed.link.repository === canonicalRepositoryPath(path) ||
+      parsed.link.repositoryUrl === webUrl)
+  );
 }
 
 function readRepository(value: string): PromptLinkRepository | null {
