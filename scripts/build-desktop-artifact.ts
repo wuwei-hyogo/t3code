@@ -1081,9 +1081,9 @@ export function resolveWindowsServerAsarIgnoreGlobs(arch: typeof BuildArch.Type)
   ];
 }
 
-// Fork: a native x64 build adds one server-compile-cache file per server chunk (74 as of v0.1.15,
-// up from ~38 once drivers started loading on first use), which pushes the payload past 80.
-export const WINDOWS_PACKAGED_PAYLOAD_FILE_LIMIT = 160;
+// Fork: a native x64 build adds one server-compile-cache file per server chunk (251 as of v0.1.17,
+// up from 74 in v0.1.15 as more of the server loads on first use), which pushes the payload past 80.
+export const WINDOWS_PACKAGED_PAYLOAD_FILE_LIMIT = 480;
 export const WINDOWS_SERVER_RESOURCE_SOURCE_DIR = "apps/desktop/prod-resources/windows-server";
 export const WINDOWS_SERVER_EXTRA_RESOURCES = [
   {
