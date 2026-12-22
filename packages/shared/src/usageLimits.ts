@@ -174,7 +174,34 @@ function canTakeOver(
   );
 }
 
-/** The next instance of the same driver, after the limited one, that can run the same model. */
+/** Percent spent of the fullest allowance that limits `model`; 100 when the account reports none. */
+function spentPercent(provider: ServerProvider, now: number, model: string): number {
+  const { usageLimits } = provider;
+  if (!usageLimits) return 100;
+  const spent = usageLimits.windows
+    .filter((window) => {
+      // Exhausting only this window shows whether it limits the model, whatever its reset.
+      const windows = usageLimits.windows.map((entry) => ({
+        ...entry,
+        usedPercent: entry === window ? 100 : 0,
+      }));
+      return exhaustedUsageWindow(
+        { ...provider, usageLimits: { ...usageLimits, windows } },
+        Number.NEGATIVE_INFINITY,
+        model,
+      );
+    })
+    .map((window) => {
+      const resetAt = resetMillis(window);
+      return resetAt !== null && resetAt <= now ? 0 : window.usedPercent;
+    });
+  return spent.length === 0 ? 100 : Math.max(...spent);
+}
+
+/**
+ * The instance of the same driver with the most usage left that can run the same model.
+ * Ties go to the first one after the limited instance.
+ */
 export function nextAccountSelection(input: {
   readonly selection: ModelSelection;
   readonly providers: readonly ServerProvider[];
@@ -189,16 +216,20 @@ export function nextAccountSelection(input: {
   const current = input.providers[index];
   if (!current) return null;
   const rotated = [...input.providers.slice(index + 1), ...input.providers.slice(0, index)];
-  const next = rotated.find(
-    (entry) =>
-      entry.driver === current.driver &&
-      entry.models.some(
-        (model) =>
-          model.slug === input.selection.model || model.aliases?.includes(input.selection.model),
-      ) &&
-      !input.skip?.(entry.instanceId) &&
-      canTakeOver(entry, input.selection.model, input),
-  );
+  const { model: slug } = input.selection;
+  const [next] = rotated
+    .filter(
+      (entry) =>
+        entry.driver === current.driver &&
+        entry.models.some((model) => model.slug === slug || model.aliases?.includes(slug)) &&
+        !input.skip?.(entry.instanceId) &&
+        canTakeOver(entry, slug, input),
+    )
+    .map((entry) => ({
+      instanceId: entry.instanceId,
+      spent: spentPercent(entry, input.now, slug),
+    }))
+    .sort((a, b) => a.spent - b.spent);
   return next ? { ...input.selection, instanceId: next.instanceId } : null;
 }
 

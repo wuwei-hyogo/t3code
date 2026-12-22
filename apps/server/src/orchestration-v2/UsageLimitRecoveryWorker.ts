@@ -21,26 +21,76 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 import { routineSpan } from "@t3tools/shared/observability";
-import { limitRecoveryCommand } from "./usageLimitRecovery.ts";
+import { limitRecoveryCommand, MAX_OVERDUE_ARM_MS } from "./usageLimitRecovery.ts";
 
 const DEFAULT_ACCOUNT_LIMIT_MS = 60 * 60 * 1000;
+const UNUSABLE_ACCOUNT_MS = 24 * 60 * 60 * 1000;
 
-/** Instances that recently stopped a run on a usage limit, keyed by instance and model. */
+/** When accounts can take threads again, keyed by instance and by model (null for all of them). */
 export type LimitedAccounts = Map<string, number>;
 
-const limitedAccountKey = (instanceId: ProviderInstanceId, model: string) =>
+const limitedAccountKey = (instanceId: ProviderInstanceId, model: string | null) =>
   JSON.stringify([instanceId, model]);
 
-/** Provider usage snapshots lag, so a failure marks its account until the reported reset. */
+/** The reported reset; one that had already passed when the run failed says nothing. */
+function reportedResetMs(thread: ProjectionStore.ProjectionAccountSwitchCandidate) {
+  const resetMs = Date.parse(thread.usageLimitResetAt ?? "");
+  return resetMs > DateTime.toEpochMillis(thread.failedAt) ? resetMs : null;
+}
+
+/** When the account that failed the run is worth another try, counted from the failure itself. */
+function accountRetryMs(thread: ProjectionStore.ProjectionAccountSwitchCandidate) {
+  return (
+    reportedResetMs(thread) ??
+    DateTime.toEpochMillis(thread.failedAt) +
+      (thread.failureClass === "usage_limit" ? DEFAULT_ACCOUNT_LIMIT_MS : UNUSABLE_ACCOUNT_MS)
+  );
+}
+
+/** A usage limit, or an account that needs its owner: verification or a new sign-in. */
+export function accountStoppedRun(
+  thread: ProjectionStore.ProjectionAccountSwitchCandidate,
+  providers: ReadonlyArray<ServerProvider>,
+) {
+  return (
+    thread.failureClass === "usage_limit" ||
+    thread.failureClass === "permission_error" ||
+    providers.find((provider) => provider.instanceId === thread.modelSelection.instanceId)?.auth
+      .status === "unauthenticated"
+  );
+}
+
+/** Provider snapshots lag, so a failure keeps its account out until it is worth another try. */
 export function markLimitedAccount(
   limited: LimitedAccounts,
   thread: ProjectionStore.ProjectionAccountSwitchCandidate,
+) {
+  const { failureClass, modelSelection } = thread;
+  // A signed-out account needs no mark: its snapshot shows when it is signed in again.
+  if (failureClass !== "usage_limit" && failureClass !== "permission_error") return;
+  const model = failureClass === "usage_limit" ? modelSelection.model : null;
+  limited.set(limitedAccountKey(modelSelection.instanceId, model), accountRetryMs(thread));
+}
+
+/** Whether the thread should stay where it is although another account could take it. */
+function staysPut(
+  thread: ProjectionStore.ProjectionAccountSwitchCandidate,
+  settings: ServerSettingsValue,
   nowMs: number,
 ) {
-  const resetMs = thread.usageLimitResetAt ? Date.parse(thread.usageLimitResetAt) : Number.NaN;
-  limited.set(
-    limitedAccountKey(thread.modelSelection.instanceId, thread.modelSelection.model),
-    Number.isFinite(resetMs) && resetMs > nowMs ? resetMs : nowMs + DEFAULT_ACCOUNT_LIMIT_MS,
+  const recovery =
+    thread.limitRecovery?.runId === thread.latestRunId ? thread.limitRecovery : undefined;
+  // Cancel and Stop leave both off; an automatic arm sets at least one.
+  if (recovery && !recovery.autoResume && !recovery.snooze) return true;
+  if (thread.snoozedUntil && DateTime.toEpochMillis(thread.snoozedUntil) > nowMs) return true;
+  // Like auto-resume, never wake work that could have continued more than a day ago.
+  if (nowMs - accountRetryMs(thread) > MAX_OVERDUE_ARM_MS) return true;
+  // The thread's own account works again, so auto-resume continues there without a handoff.
+  const resetMs = reportedResetMs(thread);
+  return (
+    resetMs !== null &&
+    resetMs <= nowMs &&
+    (recovery?.autoResume ?? settings.autoResumeLimitedThreads)
   );
 }
 
@@ -53,6 +103,7 @@ export function accountSwitchCommand(
     readonly limited: LimitedAccounts;
   },
 ): Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }> | null {
+  if (staysPut(thread, input.settings, input.nowMs)) return null;
   const { modelSelection } = thread;
   const target = nextAccountSelection({
     selection: modelSelection,
@@ -61,7 +112,9 @@ export function accountSwitchCommand(
     settings: input.settings,
     projectId: thread.projectId,
     skip: (instanceId) =>
-      (input.limited.get(limitedAccountKey(instanceId, modelSelection.model)) ?? 0) > input.nowMs,
+      [modelSelection.model, null].some(
+        (model) => (input.limited.get(limitedAccountKey(instanceId, model)) ?? 0) > input.nowMs,
+      ),
   });
   if (target === null) return null;
   const identity = `${thread.id}:${thread.latestRunId}`;
@@ -100,9 +153,12 @@ const makeSweep = Effect.gen(function* () {
   const switchedRuns = new Set<string>();
   const due = DueHint.make();
   yield* forkParked(
-    Stream.runForEach(orchestrator.streamReactorEvents("withTurnItems"), (event) =>
-      affectsLimitRecovery(event) ? due.invalidate : Effect.void,
-    ),
+    Stream.runForEach(orchestrator.streamReactorEvents("withTurnItems"), (event) => {
+      // A finished run shows that its account has been verified.
+      if (event.type === "run.updated" && event.payload.status === "completed")
+        limitedAccounts.delete(limitedAccountKey(event.payload.providerInstanceId, null));
+      return affectsLimitRecovery(event) ? due.invalidate : Effect.void;
+    }),
   );
   yield* forkParked(Stream.runForEach(settings.streamChanges, () => due.invalidate));
   return Effect.fn("UsageLimitRecoveryWorker.sweep", { attributes: routineSpan })(function* () {
@@ -115,13 +171,15 @@ const makeSweep = Effect.gen(function* () {
     const switched = new Set<string>();
     if (preferences.autoSwitchLimitedAccounts) {
       const providers = yield* providerRegistry.getProviders;
-      const limitedThreads = yield* projections.getAccountSwitchCandidates();
+      const limitedThreads = (yield* projections.getAccountSwitchCandidates()).filter((thread) =>
+        accountStoppedRun(thread, providers),
+      );
       // Mark every limited account first, so no thread moves onto one that also just ran out.
       for (const thread of limitedThreads) {
         const run = `${thread.id}:${thread.latestRunId}`;
         if (markedRuns.has(run)) continue;
         markedRuns.add(run);
-        markLimitedAccount(limitedAccounts, thread, nowMs);
+        markLimitedAccount(limitedAccounts, thread);
       }
       for (const thread of limitedThreads) {
         const run = `${thread.id}:${thread.latestRunId}`;

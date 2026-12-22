@@ -23620,7 +23620,7 @@
   "774f008a6cd666f8": "Cover the image with the theme color. Higher values keep text easier to read.",
   "c8b7e70d68eb1825": "Reset tint to default",
   "c6bef9b8089a7e6a": "Switch accounts at usage limits",
-  "2b419f6ed12eeba0": "When an account runs out of usage, continue on the next signed-in account of the same provider. New threads also start there.",
+  "947253c23586811b": "When an account runs out of usage, continue on the signed-in account of the same provider with the most usage left. New threads also start there.",
   "bdaf3fe1ea29ee74": "background wallpaper image picture photo gif bitmap custom",
   "2a8547ec9b8b9137": "usage quota rate limit account rotate failover next continue"
 }

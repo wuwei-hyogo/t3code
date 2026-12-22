@@ -10573,6 +10573,59 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       assert.equal(switchCandidate?.latestRunId, original.id);
       assert.deepEqual(switchCandidate?.modelSelection, original.modelSelection);
       assert.equal(switchCandidate?.usageLimitResetAt, limitItem.failure.resetAt);
+      assert.equal(switchCandidate?.failureClass, "usage_limit");
+      assert.deepEqual(switchCandidate?.failedAt, original.completedAt ?? original.requestedAt);
+      // The run a switch started stays a candidate when its new account refuses it.
+      const switchedRunId = RunId.make("run:limit-shell:switched");
+      const switchedNodeId = NodeId.make("node:limit-shell:switched");
+      const failSwitched = (userMessageId: string) =>
+        store.apply({
+          id: EventId.make(`event:limit-shell:${userMessageId}`),
+          type: "run.created",
+          threadId,
+          runId: switchedRunId,
+          nodeId: switchedNodeId,
+          driver,
+          providerInstanceId,
+          occurredAt: now,
+          payload: {
+            ...original,
+            id: switchedRunId,
+            ordinal: original.ordinal + 4,
+            rootNodeId: switchedNodeId,
+            userMessageId: MessageId.make(userMessageId),
+            status: "failed",
+            startedAt: now,
+            completedAt: DateTime.add(now, { minutes: 1 }),
+          },
+        });
+      yield* store.apply({
+        id: EventId.make("event:limit-shell:switched-error"),
+        type: "turn-item.updated",
+        threadId,
+        occurredAt: now,
+        payload: {
+          ...limitItem,
+          id: TurnItemId.make("limit-shell:switched-error"),
+          runId: switchedRunId,
+          nodeId: switchedNodeId,
+          failure: {
+            class: "permission_error",
+            message: "Verify your account.",
+            code: "VALIDATION_REQUIRED",
+            retryable: false,
+          },
+        },
+      });
+      yield* failSwitched(`account-switch:${threadId}:${original.id}`);
+      const refused = yield* switchable();
+      assert.equal(refused?.latestRunId, switchedRunId);
+      assert.equal(refused?.failureClass, "permission_error");
+      assert.isNull(refused?.usageLimitResetAt);
+      yield* failSwitched("message:limit-shell:typed");
+      assert.isUndefined(yield* switchable());
+      yield* sql`DELETE FROM orchestration_v2_projection_runs WHERE run_id = ${switchedRunId}`;
+      yield* sql`DELETE FROM orchestration_v2_projection_turn_items WHERE turn_item_id = 'limit-shell:switched-error'`;
       yield* sql`UPDATE orchestration_v2_projection_threads
         SET provider_instance_id = 'moved-elsewhere' WHERE thread_id = ${threadId}`;
       assert.isUndefined(yield* switchable());

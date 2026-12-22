@@ -24036,7 +24036,7 @@
   "774f008a6cd666f8": "Recouvre l’image de la couleur du thème. Des valeurs plus élevées rendent le texte plus lisible.",
   "c8b7e70d68eb1825": "Réinitialiser la teinte à la valeur par défaut",
   "c6bef9b8089a7e6a": "Changer de compte aux limites d’utilisation",
-  "2b419f6ed12eeba0": "Quand un compte atteint sa limite d’utilisation, continuer sur le compte connecté suivant du même fournisseur. Les nouveaux fils y démarrent aussi.",
+  "947253c23586811b": "Quand un compte atteint sa limite d’utilisation, continuer sur le compte connecté du même fournisseur qui a le plus d’utilisation restante. Les nouveaux fils y démarrent aussi.",
   "bdaf3fe1ea29ee74": "fond écran fond d’écran skin image photo gif bitmap personnalisé",
   "2a8547ec9b8b9137": "utilisation quota limite de débit compte rotation basculer suivant continuer"
 }

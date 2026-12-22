@@ -23761,7 +23761,7 @@
   "774f008a6cd666f8": "Lägger temats färg över bilden. Högre värden gör texten lättare att läsa.",
   "c8b7e70d68eb1825": "Återställ toning till standard",
   "c6bef9b8089a7e6a": "Byt konto vid användningsgränser",
-  "2b419f6ed12eeba0": "När ett konto når sin användningsgräns fortsätter arbetet på nästa inloggade konto hos samma leverantör. Nya trådar startar också där.",
+  "947253c23586811b": "När ett konto når sin användningsgräns fortsätter arbetet på det inloggade kontot hos samma leverantör som har mest användning kvar. Nya trådar startar också där.",
   "bdaf3fe1ea29ee74": "bakgrund bakgrundsbild skin bild foto gif bitmapp egen",
   "2a8547ec9b8b9137": "användning kvot hastighetsgräns konto rotera byta nästa fortsätt"
 }

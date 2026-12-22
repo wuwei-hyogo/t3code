@@ -53,6 +53,7 @@ import type {
   OrchestrationV2OlderSettledCount,
   OrchestrationV2OlderSettledCursor,
   OrchestrationV2ProjectedTurnItem,
+  OrchestrationV2ProviderFailureClass,
   OrchestrationV2ProviderThread,
   OrchestrationV2ProviderTurn,
   OrchestrationV2Run,
@@ -273,7 +274,12 @@ export interface ProjectionAccountSwitchCandidate {
   readonly projectId: OrchestrationV2AppThread["projectId"];
   readonly latestRunId: RunId;
   readonly modelSelection: OrchestrationV2AppThread["modelSelection"];
+  readonly failedAt: DateTime.Utc;
+  /** Anything but `usage_limit` comes from a run that an account switch started. */
+  readonly failureClass: OrchestrationV2ProviderFailureClass;
   readonly usageLimitResetAt: string | null;
+  readonly limitRecovery: OrchestrationV2AppThread["limitRecovery"];
+  readonly snoozedUntil: OrchestrationV2AppThread["snoozedUntil"];
 }
 
 export type ProjectionThreadPullRequests = Pick<
@@ -970,7 +976,10 @@ export interface ProjectionStoreV2Shape {
     readonly autoResume: boolean;
     readonly snooze: boolean;
   }) => Effect.Effect<ReadonlyArray<LimitRecoveryRow>, ProjectionStoreV2Error>;
-  /** Threads whose latest run stopped on a usage limit, still on the instance that hit it. */
+  /**
+   * Threads still on the instance whose usage limit stopped their latest run, or where the run
+   * an account switch started failed. Oldest failure first.
+   */
   readonly getAccountSwitchCandidates: () => Effect.Effect<
     ReadonlyArray<ProjectionAccountSwitchCandidate>,
     ProjectionStoreV2Error
@@ -7211,7 +7220,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             AND t.archived_at IS NULL
             AND json_extract(t.payload_json, '$.settledOverride') IS NOT 'settled'
             AND json_valid(item.payload_json)
-            AND json_extract(item.payload_json, '$.failure.class') = 'usage_limit'
+            AND (
+              json_extract(item.payload_json, '$.failure.class') = 'usage_limit'
+              OR json_extract(r.payload_json, '$.userMessageId') LIKE 'account-switch:%'
+            )
             AND json_extract(r.payload_json, '$.providerInstanceId') IS t.provider_instance_id
             AND NOT EXISTS (
               SELECT 1 FROM orchestration_v2_projection_threads parent
@@ -7227,24 +7239,27 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               SELECT 1 FROM orchestration_v2_projection_runtime_requests request
               WHERE request.thread_id = t.thread_id AND request.status = 'pending'
             )
-          ORDER BY t.thread_id
+          ORDER BY r.completed_at, t.thread_id
         `;
         const candidates: Array<ProjectionAccountSwitchCandidate> = [];
         for (const row of rows) {
           const thread = yield* decodeThreadPayload(row.payload_json);
           const run = yield* decodeRunPayload(row.run_payload_json);
           const item = yield* decodeTurnItemPayload(row.failure_payload_json);
-          const summary = threadErrorSummary(
-            item.type === "error" ? item.failure : null,
-            row.last_error,
-          );
-          if (summary.lastErrorClass !== "usage_limit") continue;
+          if (item.type !== "error") continue;
+          const failureClass = item.failure.class;
+          const summary = threadErrorSummary(item.failure, row.last_error);
+          if (failureClass === "usage_limit" && summary.lastErrorClass !== "usage_limit") continue;
           candidates.push({
             id: thread.id,
             projectId: thread.projectId,
             latestRunId: run.id,
             modelSelection: run.modelSelection,
+            failedAt: run.completedAt ?? run.requestedAt,
+            failureClass,
             usageLimitResetAt: summary.usageLimitResetAt,
+            limitRecovery: thread.limitRecovery,
+            snoozedUntil: thread.snoozedUntil,
           });
         }
         return candidates;

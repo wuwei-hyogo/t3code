@@ -4,6 +4,7 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   type ServerProvider,
+  type ServerProviderUsageWindow,
   UsageLimitSourceId,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
@@ -154,6 +155,65 @@ describe("new thread model fallback", () => {
           settings: DEFAULT_SERVER_SETTINGS,
         }),
       ).toEqual(selection);
+    });
+    it("prefers the account with the most usage left", () => {
+      const used = (id: string, ...windows: ReadonlyArray<Partial<ServerProviderUsageWindow>>) =>
+        account(id, {
+          usageLimits: {
+            checkedAt: "2026-09-03T11:00:00.000Z",
+            windows: windows.map((overrides) => ({ ...window, ...overrides })),
+          },
+        });
+      const pick = (...providers: ServerProvider[]) =>
+        nextAccountSelection({ selection, providers: [first, ...providers], now, settings })
+          ?.instanceId;
+      expect(pick(used("codex_1", { usedPercent: 99 }), used("codex_2", { usedPercent: 5 }))).toBe(
+        "codex_2",
+      );
+      // The fullest window decides, a window that has reset counts as unused, and so does order.
+      expect(
+        pick(
+          used("codex_1", { usedPercent: 5 }, { id: "secondary", usedPercent: 90 }),
+          used("codex_2", { usedPercent: 40 }),
+        ),
+      ).toBe("codex_2");
+      expect(
+        pick(
+          used("codex_1", { usedPercent: 40 }),
+          used("codex_2", { usedPercent: 100, resetsAt: "2026-09-03T11:30:00.000Z" }),
+        ),
+      ).toBe("codex_2");
+      expect(pick(used("codex_1", { usedPercent: 40 }), used("codex_2", { usedPercent: 40 }))).toBe(
+        "codex_1",
+      );
+      // An account that reports nothing comes after any with usage left.
+      expect(pick(account("codex_1"), used("codex_2", { usedPercent: 95 }))).toBe("codex_2");
+    });
+    it("compares only the allowances the model draws on", () => {
+      const antigravity = (id: string, gemini: number, other: number) =>
+        account(id, {
+          driver: ProviderDriverKind.make("antigravity"),
+          models: [{ ...models[0]!, slug: "gemini-4-neon" }],
+          usageLimits: {
+            checkedAt: "2026-09-03T11:00:00.000Z",
+            windows: [
+              { ...window, id: "gemini-5h", usedPercent: gemini },
+              { ...window, id: "3p-5h", usedPercent: other },
+            ],
+          },
+        });
+      expect(
+        nextAccountSelection({
+          selection: { ...selection, model: "gemini-4-neon" },
+          providers: [
+            antigravity("codex", 100, 0),
+            antigravity("codex_1", 80, 0),
+            antigravity("codex_2", 10, 95),
+          ],
+          now,
+          settings,
+        })?.instanceId,
+      ).toBe("codex_2");
     });
     it("wraps around to earlier accounts and honors skip", () => {
       const providers = [account("codex_1"), account("codex_2"), first, account("codex_4")];

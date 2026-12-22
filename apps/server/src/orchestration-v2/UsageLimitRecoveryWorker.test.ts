@@ -7,10 +7,12 @@ import {
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  ProviderTurnId,
   RunId,
   ThreadId,
   TurnItemId,
   type OrchestrationV2DomainEvent,
+  type OrchestrationV2ProviderFailure,
   type ServerProvider,
 } from "@t3tools/contracts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -480,46 +482,155 @@ describe("account switching", () => {
     skills: [],
   });
   const providers = [account("antigravity"), account("antigravity_2"), account("antigravity_3")];
-  const limited = (
-    instanceId: string,
-    runId = "run:limited",
-  ): ProjectionStore.ProjectionAccountSwitchCandidate => ({
+  type Candidate = ProjectionStore.ProjectionAccountSwitchCandidate;
+  type SwitchState = Parameters<typeof UsageLimitRecoveryWorker.accountSwitchCommand>[1];
+  const hoursFromNow = (hours: number) => DateTime.makeUnsafe(nowMs + hours * HOUR_MS);
+  const isoFromNow = (hours: number) => DateTime.formatIso(hoursFromNow(hours));
+  const latestRunId = RunId.make("run:limited");
+  const limited = (instanceId: string, overrides: Partial<Candidate> = {}): Candidate => ({
     id: ThreadId.make("thread:limited"),
     projectId: ProjectId.make("project:a"),
-    latestRunId: RunId.make(runId),
+    latestRunId,
     modelSelection: { instanceId: ProviderInstanceId.make(instanceId), model },
+    failedAt: hoursFromNow(0),
+    failureClass: "usage_limit",
     usageLimitResetAt: null,
+    limitRecovery: null,
+    snoozedUntil: null,
+    ...overrides,
   });
-
-  const failOn =
-    (state: Parameters<typeof UsageLimitRecoveryWorker.accountSwitchCommand>[1]) =>
-    (candidate: ProjectionStore.ProjectionAccountSwitchCandidate, at = state.nowMs) => {
-      UsageLimitRecoveryWorker.markLimitedAccount(state.limited, candidate, at);
-      return UsageLimitRecoveryWorker.accountSwitchCommand(candidate, { ...state, nowMs: at });
-    };
+  const accountSwitch = (candidate: Candidate, state: Partial<SwitchState> = {}) =>
+    UsageLimitRecoveryWorker.accountSwitchCommand(candidate, {
+      providers,
+      settings,
+      nowMs,
+      limited: new Map(),
+      ...state,
+    });
+  const switchTarget = (candidate: Candidate, state?: Partial<SwitchState>) =>
+    accountSwitch(candidate, state)?.modelSelection?.instanceId;
 
   it("continues on the next account and does not bounce back to a limited one", () => {
-    const fail = failOn({ providers, settings, nowMs, limited: new Map() });
+    const marks: UsageLimitRecoveryWorker.LimitedAccounts = new Map();
+    const fail = (candidate: Candidate, at = nowMs) => {
+      UsageLimitRecoveryWorker.markLimitedAccount(marks, candidate);
+      return accountSwitch(candidate, { limited: marks, nowMs: at });
+    };
     const first = fail(limited("antigravity"));
     assert.equal(first?.modelSelection?.instanceId, "antigravity_2");
     assert.equal(first?.text, "Continue where you left off.");
     assert.equal(first?.createdBy, "agent");
-    const second = fail(limited("antigravity_2", "run:second"));
+    const second = fail(limited("antigravity_2", { usageLimitResetAt: isoFromNow(3) }));
     assert.equal(second?.modelSelection?.instanceId, "antigravity_3");
-    assert.isNull(fail(limited("antigravity_3", "run:third")));
-    // An hour later the first account is tried again.
-    const later = fail(limited("antigravity_3", "run:fourth"), nowMs + HOUR_MS + 1);
+    assert.isNull(fail(limited("antigravity_3")));
+    // Without a reported reset an account is tried again after an hour; the second waits for its own.
+    const later = fail(
+      limited("antigravity_3", { failedAt: hoursFromNow(2) }),
+      nowMs + 2 * HOUR_MS,
+    );
     assert.equal(later?.modelSelection?.instanceId, "antigravity");
   });
 
-  it("keeps a limited account out until its reported reset", () => {
-    const fail = failOn({ providers, settings, nowMs, limited: new Map() });
-    fail({
-      ...limited("antigravity_2"),
-      usageLimitResetAt: DateTime.formatIso(DateTime.makeUnsafe(nowMs + 3 * HOUR_MS)),
+  it("does not hold an account back once its limit has passed", () => {
+    const marks: UsageLimitRecoveryWorker.LimitedAccounts = new Map();
+    for (const old of [
+      limited("antigravity", { failedAt: hoursFromNow(-6), usageLimitResetAt: isoFromNow(-1) }),
+      limited("antigravity_2", { failedAt: hoursFromNow(-2) }),
+    ])
+      UsageLimitRecoveryWorker.markLimitedAccount(marks, old);
+    assert.equal(switchTarget(limited("antigravity_3"), { limited: marks }), "antigravity");
+    assert.equal(switchTarget(limited("antigravity"), { limited: marks }), "antigravity_2");
+  });
+
+  const recovery = (autoResume: boolean, snooze: boolean, runId = latestRunId) => ({
+    limitRecovery: { runId, resetAt: isoFromNow(2), autoResume, snooze },
+  });
+  it.each<[string, Partial<Candidate>, boolean]>([
+    ["just hit its limit", {}, true],
+    ["is waiting for an armed auto-resume", recovery(true, false), true],
+    ["had its recovery cancelled", recovery(false, false), false],
+    ["had an earlier run's recovery cancelled", recovery(false, false, RunId.make("run:1")), true],
+    ["is snoozed", { snoozedUntil: hoursFromNow(1) }, false],
+    [
+      "was snoozed until a reset that passed",
+      { ...recovery(false, true), snoozedUntil: hoursFromNow(-1) },
+      true,
+    ],
+    [
+      "hit a limit that passed within a day",
+      { failedAt: hoursFromNow(-28), usageLimitResetAt: isoFromNow(-23) },
+      true,
+    ],
+    [
+      "hit a limit that passed more than a day ago",
+      { failedAt: hoursFromNow(-28), usageLimitResetAt: isoFromNow(-25) },
+      false,
+    ],
+    ["failed more than a day ago without a reset", { failedAt: hoursFromNow(-26) }, false],
+  ])("decides whether to move a thread that %s", (_name, overrides, moves) => {
+    assert.equal(
+      switchTarget(limited("antigravity", overrides)),
+      moves ? "antigravity_2" : undefined,
+    );
+  });
+
+  it("leaves a thread whose own account works again to auto-resume", () => {
+    const passed = { failedAt: hoursFromNow(-3), usageLimitResetAt: isoFromNow(-1) };
+    const autoResume = { settings: { ...settings, autoResumeLimitedThreads: true } };
+    assert.isUndefined(switchTarget(limited("antigravity", passed), autoResume));
+    assert.isUndefined(
+      switchTarget(limited("antigravity", { ...passed, ...recovery(true, false) })),
+    );
+    // Auto-resume waits for a reset that is still ahead and ignores one older than the failure.
+    for (const usageLimitResetAt of [isoFromNow(1), isoFromNow(-4), null])
+      assert.equal(
+        switchTarget(limited("antigravity", { ...passed, usageLimitResetAt }), autoResume),
+        "antigravity_2",
+      );
+  });
+
+  it("moves past an account that needs its owner, for every model", () => {
+    const other = "gemini-3.1-flash";
+    const twoModels = providers.map((provider) => ({
+      ...provider,
+      models: [...provider.models, { ...provider.models[0]!, slug: other, name: other }],
+    }));
+    const marks: UsageLimitRecoveryWorker.LimitedAccounts = new Map();
+    const unverified = limited("antigravity_2", { failureClass: "permission_error" });
+    UsageLimitRecoveryWorker.markLimitedAccount(marks, unverified);
+    assert.equal(switchTarget(unverified, { limited: marks }), "antigravity_3");
+    const otherModel = limited("antigravity", {
+      modelSelection: { instanceId: ProviderInstanceId.make("antigravity"), model: other },
     });
-    const next = fail(limited("antigravity_3", "run:second"), nowMs + 2 * HOUR_MS);
-    assert.equal(next?.modelSelection?.instanceId, "antigravity");
+    const state = { limited: marks, providers: twoModels };
+    assert.equal(switchTarget(otherModel, state), "antigravity_3");
+    assert.equal(
+      switchTarget(otherModel, { ...state, nowMs: nowMs + 24 * HOUR_MS }),
+      "antigravity_2",
+    );
+  });
+
+  it("takes a signed-out account back as soon as it is signed in again", () => {
+    const marks: UsageLimitRecoveryWorker.LimitedAccounts = new Map();
+    const signedOut = limited("antigravity_2", { failureClass: "provider_error" });
+    UsageLimitRecoveryWorker.markLimitedAccount(marks, signedOut);
+    assert.equal(switchTarget(limited("antigravity"), { limited: marks }), "antigravity_2");
+  });
+
+  it("blames only account failures on the account", () => {
+    const failed = (failureClass: Candidate["failureClass"], accounts = providers) =>
+      UsageLimitRecoveryWorker.accountStoppedRun(
+        limited("antigravity_2", { failureClass }),
+        accounts,
+      );
+    const signedOut = providers.map((provider) => ({
+      ...provider,
+      auth: { status: "unauthenticated" as const },
+    }));
+    assert.isTrue(failed("usage_limit"));
+    assert.isTrue(failed("permission_error"));
+    assert.isFalse(failed("provider_error"));
+    assert.isTrue(failed("provider_error", signedOut));
   });
 
   const claudeDriver = ProviderDriverKind.make("claudeAgent");
@@ -528,13 +639,18 @@ describe("account switching", () => {
     ProviderInstanceId.make("claudeAgent"),
     ProviderInstanceId.make("claudeAgent_2"),
   ] as const;
+  const threeAccounts = [...accounts, ProviderInstanceId.make("claudeAgent_3")] as const;
 
   // Real orchestration with one scripted adapter per account; `sweep` runs the worker once.
-  const accountRig = Effect.fn("accountRig")(function* (name: string, autoResume: boolean) {
+  const accountRig = Effect.fn("accountRig")(function* (
+    name: string,
+    autoResume: boolean,
+    instanceIds: ReadonlyArray<ProviderInstanceId> = accounts,
+  ) {
     const cwd = yield* checkpointWorkspace(name);
     const turns: Array<McpToolkitSupport.ScriptedStartedTurn> = [];
     const sweeps = new Map<string, Effect.Effect<void>>();
-    const signedIn = accounts.map((id) => account(id, claudeDriver, claudeModel));
+    const signedIn = instanceIds.map((id) => account(id, claudeDriver, claudeModel));
     const accountRegistry = Layer.effect(
       ProviderRegistry.ProviderRegistry,
       Effect.gen(function* () {
@@ -549,7 +665,7 @@ describe("account switching", () => {
       prefix: `t3-${name}-`,
       name,
       adapterRegistry: ProviderAdapterRegistry.layerFromAdapters(
-        accounts.map((instanceId) =>
+        instanceIds.map((instanceId) =>
           McpToolkitSupport.makeScriptedProviderAdapter({
             instanceId,
             driver: claudeDriver,
@@ -564,7 +680,7 @@ describe("account switching", () => {
         autoResumeLimitedThreads: autoResume,
         autoSwitchLimitedAccounts: true,
         providerInstances: Object.fromEntries(
-          accounts.map((id) => [id, { driver: claudeDriver, enabled: true }]),
+          instanceIds.map((id) => [id, { driver: claudeDriver, enabled: true }]),
         ),
       },
     });
@@ -588,21 +704,25 @@ describe("account switching", () => {
     const turnsOf = (threadId: ThreadId) =>
       turns.filter((entry) => entry.turn.threadId === threadId).map((entry) => entry.turn);
 
-    const hitLimit = Effect.fn("accountRig.hitLimit")(function* (
+    const watch = Effect.fnUntraced(function* (
+      predicate: (event: OrchestrationV2DomainEvent) => boolean,
+    ) {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      return yield* orchestrator.streamDomainEvents.pipe(
+        Stream.filter(predicate),
+        Stream.take(1),
+        Stream.runDrain,
+        Effect.forkScoped,
+      );
+    });
+
+    const start = Effect.fn("accountRig.start")(function* (
       threadId: ThreadId,
       instanceId: ProviderInstanceId,
       text: string,
-      resetAt: string | null,
     ) {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
-      const watch = (predicate: (event: OrchestrationV2DomainEvent) => boolean) =>
-        orchestrator.streamDomainEvents.pipe(
-          Stream.filter(predicate),
-          Stream.take(1),
-          Stream.runDrain,
-          Effect.forkScoped,
-        );
       yield* orchestrator.dispatch({
         type: "thread.create",
         commandId: CommandId.make(`create:${threadId}`),
@@ -633,48 +753,75 @@ describe("account switching", () => {
       });
       yield* worker.drain();
       yield* Fiber.join(running);
-      const started = turns.find((entry) => entry.turn.threadId === threadId)!;
-      const providerTurn = (yield* orchestrator.getThreadProjection(threadId)).providerTurns[0]!;
-      const failed = yield* watch(
+    });
+
+    /** Ends the thread's newest turn, with the failure its account reported if there is one. */
+    const end = Effect.fn("accountRig.end")(function* (
+      threadId: ThreadId,
+      failure: OrchestrationV2ProviderFailure | null,
+    ) {
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const { turn, events } = turns.findLast((entry) => entry.turn.threadId === threadId)!;
+      const status = failure === null ? "completed" : "failed";
+      const ended = yield* watch(
         (event) =>
           event.type === "run.updated" &&
-          event.payload.id === started.turn.runId &&
-          event.payload.status === "failed",
+          event.payload.id === turn.runId &&
+          event.payload.status === status,
       );
       const now = yield* DateTime.now;
+      const providerTurnId = ProviderTurnId.make(`provider-turn:${turn.attemptId}`);
+      const terminal = {
+        type: "turn.terminal",
+        driver: claudeDriver,
+        providerThreadId: turn.providerThread.id,
+        providerTurnId,
+        runOrdinal: turn.runOrdinal,
+        threadDisposition: "reusable",
+      } as const;
       yield* Effect.forEach(
         [
           {
             type: "provider_turn.updated",
             driver: claudeDriver,
-            providerTurn: { ...providerTurn, status: "failed", completedAt: now },
-          },
-          {
-            type: "turn.terminal",
-            driver: claudeDriver,
-            providerThreadId: providerTurn.providerThreadId,
-            providerTurnId: providerTurn.id,
-            runOrdinal: started.turn.runOrdinal,
-            failureItemOrdinal: 1,
-            status: "failed",
-            failure: {
-              class: "usage_limit",
-              message: "Usage limit reached.",
-              code: null,
-              retryable: null,
-              resetAt,
+            providerTurn: {
+              id: providerTurnId,
+              providerThreadId: turn.providerThread.id,
+              nodeId: turn.rootNodeId,
+              runAttemptId: turn.attemptId,
+              nativeTurnRef: null,
+              ordinal: turn.providerTurnOrdinal,
+              status,
+              startedAt: now,
+              completedAt: now,
             },
-            threadDisposition: "reusable",
           },
+          failure === null
+            ? { ...terminal, status: "completed", failure }
+            : { ...terminal, status: "failed", failure, failureItemOrdinal: 1 },
         ] satisfies ReadonlyArray<ProviderAdapter.ProviderAdapterEvent>,
-        (event) => Queue.offer(started.events, event),
+        (event) => Queue.offer(events, event),
         { discard: true },
       );
-      yield* Fiber.join(failed);
+      yield* Fiber.join(ended);
       yield* worker.drain();
     });
 
-    return { layer, sweep, turnsOf, hitLimit };
+    const usageLimit = (resetAt: string | null): OrchestrationV2ProviderFailure => ({
+      class: "usage_limit",
+      message: "Usage limit reached.",
+      code: null,
+      retryable: null,
+      resetAt,
+    });
+    const hitLimit = (
+      threadId: ThreadId,
+      instanceId: ProviderInstanceId,
+      text: string,
+      resetAt: string | null,
+    ) => start(threadId, instanceId, text).pipe(Effect.andThen(end(threadId, usageLimit(resetAt))));
+
+    return { layer, sweep, turnsOf, start, end, usageLimit, hitLimit };
   });
 
   it.effect("moves a limited thread to the next account once, before auto-resume arms it", () =>
@@ -695,6 +842,59 @@ describe("account switching", () => {
         const { thread } = yield* orchestrator.getThreadProjection(threadId);
         assert.equal(thread.modelSelection.instanceId, accounts[1]);
         assert.isNotOk(thread.limitRecovery);
+      }).pipe(Effect.provide(rig.layer));
+    }),
+  );
+
+  it.effect("moves past an account that needs its owner until a run on it finishes", () =>
+    Effect.gen(function* () {
+      const rig = yield* accountRig("account-switch-unusable", true, threeAccounts);
+      yield* Effect.gen(function* () {
+        const threadId = ThreadId.make("thread:account-unusable");
+        const accountsUsed = () =>
+          rig.turnsOf(threadId).map((turn) => turn.modelSelection.instanceId);
+        const resetAt = DateTime.formatIso(DateTime.add(yield* DateTime.now, { hours: 3 }));
+        yield* rig.hitLimit(threadId, threeAccounts[0], "Original work", resetAt);
+        yield* rig.sweep;
+        yield* rig.end(threadId, {
+          class: "permission_error",
+          message: "Verify your account, then retry this turn.",
+          code: "VALIDATION_REQUIRED",
+          retryable: false,
+        });
+        yield* rig.sweep;
+        assert.deepEqual(accountsUsed(), [...threeAccounts]);
+        // With both others limited, the unverified account is still not worth another try.
+        yield* rig.end(threadId, rig.usageLimit(resetAt));
+        yield* rig.sweep;
+        yield* rig.sweep;
+        assert.lengthOf(accountsUsed(), 3);
+        const verified = ThreadId.make("thread:account-verified");
+        yield* rig.start(verified, threeAccounts[1], "Check the account");
+        yield* rig.end(verified, null);
+        yield* rig.sweep;
+        assert.deepEqual(accountsUsed(), [...threeAccounts, threeAccounts[1]]);
+      }).pipe(Effect.provide(rig.layer));
+    }),
+  );
+
+  it.effect("does not retry a switched run that failed for its own reasons", () =>
+    Effect.gen(function* () {
+      const rig = yield* accountRig("account-switch-task-error", true, threeAccounts);
+      yield* Effect.gen(function* () {
+        const threadId = ThreadId.make("thread:account-task-error");
+        const resetAt = DateTime.formatIso(DateTime.add(yield* DateTime.now, { hours: 3 }));
+        yield* rig.hitLimit(threadId, threeAccounts[0], "Original work", resetAt);
+        yield* rig.sweep;
+        yield* rig.end(threadId, {
+          class: "provider_error",
+          message: "Request contains an invalid argument.",
+          code: "INVALID_ARGUMENT",
+          retryable: false,
+        });
+        yield* rig.sweep;
+        yield* rig.sweep;
+        assert.lengthOf(rig.turnsOf(threadId), 2);
       }).pipe(Effect.provide(rig.layer));
     }),
   );

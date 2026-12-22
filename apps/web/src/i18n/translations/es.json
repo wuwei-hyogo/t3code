@@ -23928,7 +23928,7 @@
   "774f008a6cd666f8": "Cubre la imagen con el color del tema. Los valores más altos facilitan la lectura del texto.",
   "c8b7e70d68eb1825": "Restablecer el tinte al valor predeterminado",
   "c6bef9b8089a7e6a": "Cambiar de cuenta al llegar a los límites de uso",
-  "2b419f6ed12eeba0": "Cuando una cuenta agota su uso, continúa con la siguiente cuenta con sesión iniciada del mismo proveedor. Los nuevos hilos también empiezan allí.",
+  "947253c23586811b": "Cuando una cuenta agota su uso, continúa con la cuenta con sesión iniciada del mismo proveedor que tenga más uso disponible. Los nuevos hilos también empiezan allí.",
   "bdaf3fe1ea29ee74": "fondo pantalla skin imagen foto gif mapa de bits personalizado",
   "2a8547ec9b8b9137": "uso cuota límite de velocidad cuenta rotar cambiar siguiente continuar"
 }

@@ -2235,7 +2235,7 @@ export function ThreadsSettingsPanel() {
         <SettingsRow
           serverScoped
           {...setting("auto-switch-limited-accounts")}
-          description={gt`When an account runs out of usage, continue on the next signed-in account of the same provider. New threads also start there.`}
+          description={gt`When an account runs out of usage, continue on the signed-in account of the same provider with the most usage left. New threads also start there.`}
           settingKeys={["autoSwitchLimitedAccounts"]}
           control={
             <ScopedSwitch
