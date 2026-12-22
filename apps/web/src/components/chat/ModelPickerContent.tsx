@@ -29,6 +29,7 @@ import {
 } from "react";
 import { ChevronRightIcon } from "lucide-react";
 import { ModelListRow } from "./ModelListRow";
+import { AccountUsageLine, reportsAccount } from "./AccountUsage";
 import { ModelPickerSidebar } from "./ModelPickerSidebar";
 import { useProviderWorkspaceSnapshotRefresh } from "./useProviderWorkspaceSnapshotRefresh";
 import { getProviderStatusMessage, hasProviderSetup } from "./ProviderStatusBanner";
@@ -180,6 +181,7 @@ const MODEL_LIST_ESTIMATED_ITEM_SIZE = 32;
 const ROW_UNITS = 8;
 const ROW_SEPARATOR_UNITS = 0.5;
 const LIST_CHROME_UNITS = 15.5;
+const ACCOUNT_LINE_UNITS = 6;
 
 function ModelListSeparator() {
   return <div className="h-0.5" />;
@@ -672,7 +674,10 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     for (const [instanceId, subProviders] of subProvidersByInstance) {
       for (const _subProvider of subProviders) addRow(instanceId);
     }
-    return Math.max(0, ...unitsByTab.values());
+    const accountLineUnits = instanceEntries.some((entry) => reportsAccount(entry.snapshot))
+      ? ACCOUNT_LINE_UNITS
+      : 0;
+    return Math.max(0, ...unitsByTab.values()) + accountLineUnits;
   })();
   const lockedDisabledInstanceIds = (() => {
     if (!isLocked) {
@@ -978,7 +983,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
         ref={pickerContentRef}
         className={cn(
           "relative flex w-screen max-w-90 flex-row overflow-hidden",
-          props.docked ? "max-sm:h-56 max-sm:w-full max-sm:max-w-none" : "max-h-86.5",
+          props.docked ? "max-sm:h-56 max-sm:w-full max-sm:max-w-none" : "max-h-100",
         )}
         // Docked, the popup sets the height; a minimum here would overflow short windows.
         style={
@@ -987,7 +992,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
             : isSearching
               ? { height: searchHeight }
               : {
-                  minHeight: `min(calc(var(--spacing) * ${tallestTabUnits + LIST_CHROME_UNITS} + 1px), calc(var(--spacing) * 86.5))`,
+                  minHeight: `min(calc(var(--spacing) * ${tallestTabUnits + LIST_CHROME_UNITS} + 1px), calc(var(--spacing) * 100))`,
                 }
         }
         data-model-picker-content="true"
@@ -998,6 +1003,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
             onSelectInstance={handleSelectInstance}
             onFocusSearch={focusSearchInput}
             instanceEntries={sidebarInstanceEntries}
+            model={activeModelSlug}
             badgeTextByInstanceId={badgeTextByInstanceId}
             showFavorites
             {...(props.onAddProvider ? { onAddProvider: props.onAddProvider } : {})}
@@ -1156,6 +1162,9 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
               onTouchStart={(e) => e.stopPropagation()}
             />
 
+            {!isSearching && selectedEntry && reportsAccount(selectedEntry.snapshot) ? (
+              <AccountUsageLine entry={selectedEntry} model={activeModelSlug} />
+            ) : null}
             <ModelPickerList
               listRef={modelListRef}
               itemKeys={filteredItemKeys}

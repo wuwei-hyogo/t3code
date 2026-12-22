@@ -149,88 +149,121 @@ export function exhaustedUsageWindow(
   }
 }
 
-function canTakeOver(
-  provider: ServerProvider | undefined,
-  model: string,
-  input: {
-    readonly now: number;
-    readonly settings?: ServerSettings | undefined;
-    readonly projectId?: ProjectId | null | undefined;
-  },
-): provider is ServerProvider {
+interface ProjectAccounts {
+  readonly settings?: ServerSettings | undefined;
+  readonly projectId?: ProjectId | null | undefined;
+}
+
+/** Whether the project can start work on the account, whatever usage it has left. */
+function canStartOn(provider: ServerProvider, { settings, projectId }: ProjectAccounts): boolean {
   return (
-    provider !== undefined &&
     provider.enabled &&
     provider.installed &&
     provider.auth.status !== "unauthenticated" &&
     isProviderAvailable(provider) &&
-    !exhaustedUsageWindow(provider, input.now, model) &&
-    (!input.settings ||
-      resolveProjectProviderInstanceEnabled(
-        input.settings,
-        input.projectId ?? null,
-        provider.instanceId,
-      ))
+    (!settings ||
+      resolveProjectProviderInstanceEnabled(settings, projectId ?? null, provider.instanceId))
   );
 }
 
-/** Percent spent of the fullest allowance that limits `model`; 100 when the account reports none. */
-function spentPercent(provider: ServerProvider, now: number, model: string): number {
+function canTakeOver(
+  provider: ServerProvider | undefined,
+  model: string,
+  input: ProjectAccounts & { readonly now: number },
+): provider is ServerProvider {
+  return (
+    provider !== undefined &&
+    canStartOn(provider, input) &&
+    !exhaustedUsageWindow(provider, input.now, model)
+  );
+}
+
+/** The window as of `now`: one past its reset counts as unused. */
+export function currentUsageWindow(
+  window: ServerProviderUsageWindow,
+  now: number,
+): ServerProviderUsageWindow {
+  const resetAt = resetMillis(window);
+  return resetAt !== null && resetAt <= now ? { ...window, usedPercent: 0 } : window;
+}
+
+/** The fullest allowance that limits `model` now, or null when the account reports none. */
+export function tightestUsageWindow(
+  provider: ServerProvider,
+  now: number,
+  model: string,
+): ServerProviderUsageWindow | null {
   const { usageLimits } = provider;
-  if (!usageLimits) return 100;
-  const spent = usageLimits.windows
-    .filter((window) => {
-      // Exhausting only this window shows whether it limits the model, whatever its reset.
-      const windows = usageLimits.windows.map((entry) => ({
-        ...entry,
-        usedPercent: entry === window ? 100 : 0,
-      }));
-      return exhaustedUsageWindow(
-        { ...provider, usageLimits: { ...usageLimits, windows } },
-        Number.NEGATIVE_INFINITY,
-        model,
-      );
-    })
-    .map((window) => {
-      const resetAt = resetMillis(window);
-      return resetAt !== null && resetAt <= now ? 0 : window.usedPercent;
-    });
-  return spent.length === 0 ? 100 : Math.max(...spent);
+  if (!usageLimits) return null;
+  let tightest: ServerProviderUsageWindow | null = null;
+  for (const window of usageLimits.windows) {
+    // Exhausting only this window shows whether it limits the model, whatever its reset.
+    const windows = usageLimits.windows.map((entry) => ({
+      ...entry,
+      usedPercent: entry === window ? 100 : 0,
+    }));
+    const limitsModel = exhaustedUsageWindow(
+      { ...provider, usageLimits: { ...usageLimits, windows } },
+      Number.NEGATIVE_INFINITY,
+      model,
+    );
+    if (!limitsModel) continue;
+    const current = currentUsageWindow(window, now);
+    if (tightest === null || current.usedPercent > tightest.usedPercent) tightest = current;
+  }
+  return tightest;
+}
+
+/** The other instances of the selection's driver that can run its model, starting after its own. */
+export function otherAccounts(
+  input: ProjectAccounts & {
+    readonly selection: ModelSelection;
+    readonly providers: readonly ServerProvider[];
+  },
+): ReadonlyArray<ServerProvider> {
+  const { instanceId, model: slug } = input.selection;
+  const index = input.providers.findIndex((entry) => entry.instanceId === instanceId);
+  const current = input.providers[index];
+  if (!current) return [];
+  return [...input.providers.slice(index + 1), ...input.providers.slice(0, index)].filter(
+    (entry) =>
+      entry.driver === current.driver &&
+      entry.models.some((model) => model.slug === slug || model.aliases?.includes(slug)) &&
+      canStartOn(entry, input),
+  );
+}
+
+/** Accounts by usage left for `model`: most first, unreported after any with some, spent last. */
+export function rankAccounts(accounts: ReadonlyArray<ServerProvider>, model: string, now: number) {
+  return accounts
+    .map((account) => ({
+      account,
+      window: tightestUsageWindow(account, now, model),
+      exhausted: exhaustedUsageWindow(account, now, model) !== undefined,
+    }))
+    .sort(
+      (a, b) =>
+        Number(a.exhausted) - Number(b.exhausted) ||
+        (a.window?.usedPercent ?? 100) - (b.window?.usedPercent ?? 100),
+    );
 }
 
 /**
  * The instance of the same driver with the most usage left that can run the same model.
  * Ties go to the first one after the limited instance.
  */
-export function nextAccountSelection(input: {
-  readonly selection: ModelSelection;
-  readonly providers: readonly ServerProvider[];
-  readonly now: number;
-  readonly settings?: ServerSettings | undefined;
-  readonly projectId?: ProjectId | null | undefined;
-  readonly skip?: ((instanceId: ProviderInstanceId) => boolean) | undefined;
-}): ModelSelection | null {
-  const index = input.providers.findIndex(
-    (entry) => entry.instanceId === input.selection.instanceId,
+export function nextAccountSelection(
+  input: ProjectAccounts & {
+    readonly selection: ModelSelection;
+    readonly providers: readonly ServerProvider[];
+    readonly now: number;
+    readonly skip?: ((instanceId: ProviderInstanceId) => boolean) | undefined;
+  },
+): ModelSelection | null {
+  const next = rankAccounts(otherAccounts(input), input.selection.model, input.now).find(
+    ({ account, exhausted }) => !exhausted && !input.skip?.(account.instanceId),
   );
-  const current = input.providers[index];
-  if (!current) return null;
-  const rotated = [...input.providers.slice(index + 1), ...input.providers.slice(0, index)];
-  const { model: slug } = input.selection;
-  const [next] = rotated
-    .filter(
-      (entry) =>
-        entry.driver === current.driver &&
-        entry.models.some((model) => model.slug === slug || model.aliases?.includes(slug)) &&
-        !input.skip?.(entry.instanceId) &&
-        canTakeOver(entry, slug, input),
-    )
-    .map((entry) => ({
-      instanceId: entry.instanceId,
-      spent: spentPercent(entry, input.now, slug),
-    }))
-    .sort((a, b) => a.spent - b.spent);
-  return next ? { ...input.selection, instanceId: next.instanceId } : null;
+  return next ? { ...input.selection, instanceId: next.account.instanceId } : null;
 }
 
 export function resolveNewThreadModelSelection(input: {

@@ -23622,5 +23622,6 @@
   "c6bef9b8089a7e6a": "Switch accounts at usage limits",
   "947253c23586811b": "When an account runs out of usage, continue on the signed-in account of the same provider with the most usage left. New threads also start there.",
   "bdaf3fe1ea29ee74": "background wallpaper image picture photo gif bitmap custom",
-  "2a8547ec9b8b9137": "usage quota rate limit account rotate failover next continue"
+  "2a8547ec9b8b9137": "usage quota rate limit account rotate failover next continue",
+  "f2f23e07cf6ed0fc": "Switch account"
 }

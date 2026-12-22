@@ -48,10 +48,13 @@ import { ThreadDetailsControl } from "./ThreadDetailsControl";
 import { THREAD_DETAILS_PANEL_CHEVRON_CLASS } from "./threadDetailsPanelStyles";
 import { ThreadDetailsSection } from "./ThreadDetailsSection";
 import {
+  limitTone,
+  limitValueColor,
   nextPoolReset,
   poolSources,
   resolveThreadDetailsLimits,
   resolveThreadHttpQuotas,
+  type UsageTone,
 } from "./ThreadDetailsUsage.logic";
 
 const LegacyCollapsedLimitGroups = Schema.Array(Schema.String);
@@ -72,14 +75,6 @@ export interface ThreadDetailsUsageInput {
   readonly model: string | null;
   readonly sources: UsageLimitSourceSnapshots;
   readonly contextWindow: ContextWindowSnapshot | null;
-}
-
-export type UsageTone = "error" | "warning" | null;
-
-function limitTone(left: number, ahead: boolean): UsageTone {
-  if (left <= 10) return "error";
-  if (left <= 20 || ahead) return "warning";
-  return null;
 }
 
 function openUsageLimits() {
@@ -445,14 +440,6 @@ function limitReading(
     pace === "ahead" && left > 0 && untilReset !== null && left < untilReset && untilReset < 100;
   const tone = limitTone(left, ahead);
   return { window, pool, weeklyMembers, left, displayed, pace, timeLeft, next, ahead, tone };
-}
-
-function limitValueColor(tone: UsageTone) {
-  return tone === "error"
-    ? "text-error-foreground"
-    : tone === "warning"
-      ? "text-warning-foreground"
-      : "text-foreground";
 }
 
 function LimitRow({

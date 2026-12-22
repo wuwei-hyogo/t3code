@@ -24,6 +24,8 @@ import {
   usageLimitDisplayPercent,
   resolveNewThreadModelSelection,
   nextAccountSelection,
+  otherAccounts,
+  rankAccounts,
   unshownFailedHubAccounts,
 } from "./usageLimits.ts";
 
@@ -156,14 +158,14 @@ describe("new thread model fallback", () => {
         }),
       ).toEqual(selection);
     });
+    const used = (id: string, ...windows: ReadonlyArray<Partial<ServerProviderUsageWindow>>) =>
+      account(id, {
+        usageLimits: {
+          checkedAt: "2026-09-03T11:00:00.000Z",
+          windows: windows.map((overrides) => ({ ...window, ...overrides })),
+        },
+      });
     it("prefers the account with the most usage left", () => {
-      const used = (id: string, ...windows: ReadonlyArray<Partial<ServerProviderUsageWindow>>) =>
-        account(id, {
-          usageLimits: {
-            checkedAt: "2026-09-03T11:00:00.000Z",
-            windows: windows.map((overrides) => ({ ...window, ...overrides })),
-          },
-        });
       const pick = (...providers: ServerProvider[]) =>
         nextAccountSelection({ selection, providers: [first, ...providers], now, settings })
           ?.instanceId;
@@ -188,6 +190,27 @@ describe("new thread model fallback", () => {
       );
       // An account that reports nothing comes after any with usage left.
       expect(pick(account("codex_1"), used("codex_2", { usedPercent: 95 }))).toBe("codex_2");
+    });
+    it("offers every account that could continue, with spent ones last", () => {
+      const providers = [
+        first,
+        used("codex_1", { usedPercent: 100 }),
+        account("codex_2", { auth: { status: "unauthenticated" } }),
+        account("codex_4"),
+        used("claude", { usedPercent: 30 }, { id: "secondary", usedPercent: 60 }),
+      ];
+      const accounts = otherAccounts({ selection, providers, settings });
+      expect(
+        rankAccounts(accounts, selection.model, now).map(({ account, window, exhausted }) => [
+          account.instanceId,
+          window?.usedPercent ?? null,
+          exhausted,
+        ]),
+      ).toEqual([
+        ["claude", 60, false],
+        ["codex_4", null, false],
+        ["codex_1", 100, true],
+      ]);
     });
     it("compares only the allowances the model draws on", () => {
       const antigravity = (id: string, gemini: number, other: number) =>

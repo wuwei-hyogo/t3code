@@ -3,6 +3,7 @@ import { type ProviderInstanceId } from "@t3tools/contracts";
 import { memo, type Dispatch, type SetStateAction, useLayoutEffect, useRef, useState } from "react";
 import { msg, T, useMessages } from "gt-react";
 import { PlusIcon, StarIcon } from "lucide-react";
+import { useAccountUsage } from "./AccountUsage";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { cn } from "~/lib/utils";
@@ -51,6 +52,7 @@ const RAIL_BUTTON_CLASS_NAME =
 
 const ModelPickerSidebarItem = memo(function ModelPickerSidebarItem(props: {
   entry: ProviderInstanceEntry;
+  model: string;
   instanceEntries: ReadonlyArray<ProviderInstanceEntry>;
   badgeText: string | undefined;
   selected: boolean;
@@ -68,6 +70,7 @@ const ModelPickerSidebarItem = memo(function ModelPickerSidebarItem(props: {
     props.selectableUnavailableInstanceIds?.has(props.entry.instanceId) ?? false;
   const isDisabled = (isUnavailable && !unavailableSelectionIsReachable) || isContextDisabled;
   const showInstanceBadge = shouldShowInstanceBadge(props.entry, props.instanceEntries);
+  const usage = useAccountUsage(props.entry.snapshot, props.model);
   const tooltip = isUnavailable
     ? describeUnavailableInstance(props.entry, props.messageResolver)
     : isContextDisabled
@@ -78,6 +81,7 @@ const ModelPickerSidebarItem = memo(function ModelPickerSidebarItem(props: {
     <Toolbar.Button
       className={cn(
         RAIL_BUTTON_CLASS_NAME,
+        usage.percent && "aspect-auto flex-col gap-1 py-1",
         isDisabled && "opacity-50 cursor-not-allowed hover:bg-transparent",
       )}
       data-provider-accent-color={props.entry.accentColor}
@@ -99,6 +103,7 @@ const ModelPickerSidebarItem = memo(function ModelPickerSidebarItem(props: {
       aria-pressed={props.selected}
       type="button"
       aria-label={isUnavailable || isContextDisabled ? tooltip : props.entry.displayName}
+      aria-description={usage.details.join(". ") || undefined}
     >
       <ProviderInstanceIcon
         driverKind={props.entry.driverKind}
@@ -118,6 +123,11 @@ const ModelPickerSidebarItem = memo(function ModelPickerSidebarItem(props: {
               : "color-mix(in oklab, var(--muted) 30%, transparent)"
         }
       />
+      {usage.percent ? (
+        <span aria-hidden className={cn("text-3xs leading-none tabular-nums", usage.color)}>
+          {usage.percent}
+        </span>
+      ) : null}
     </Toolbar.Button>
   );
 
@@ -132,7 +142,14 @@ const ModelPickerSidebarItem = memo(function ModelPickerSidebarItem(props: {
           sideOffset={PICKER_TOOLTIP_SIDE_OFFSET}
           align="center"
         >
-          {tooltip}
+          <div className="flex flex-col gap-0.5">
+            <span>{tooltip}</span>
+            {usage.details.map((detail) => (
+              <span key={detail} className="text-muted-foreground">
+                {detail}
+              </span>
+            ))}
+          </div>
         </TooltipPopup>
       </Tooltip>
     </div>
@@ -144,6 +161,8 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
   onSelectInstance: (instanceId: ProviderInstanceId | "favorites") => void;
   onFocusSearch: () => void;
   instanceEntries: ReadonlyArray<ProviderInstanceEntry>;
+  /** The model in use, whose allowance the rail shows for accounts that offer it. */
+  model: string;
   /** Resolved over the picker's full instance list, so the rail matches the rows and trigger. */
   badgeTextByInstanceId: ReadonlyMap<ProviderInstanceId, string>;
   showFavorites?: boolean;
@@ -237,6 +256,7 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
             <ModelPickerSidebarItem
               key={entry.instanceId}
               entry={entry}
+              model={props.model}
               instanceEntries={props.instanceEntries}
               badgeText={props.badgeTextByInstanceId.get(entry.instanceId)}
               selected={props.selectedInstanceId === entry.instanceId}

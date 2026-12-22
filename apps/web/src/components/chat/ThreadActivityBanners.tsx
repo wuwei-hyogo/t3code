@@ -129,7 +129,7 @@ export function goalNowItem(
     /** The driver of the thread's provider; it decides which controls the server accepts. */
     readonly driver: ProviderDriverKind | null;
     readonly isWorking: boolean;
-    readonly onSendCommand: (text: string, failureMessage: string) => Promise<void>;
+    readonly onSendCommand: (text: string, failureMessage: string) => Promise<boolean>;
     readonly locale: string | undefined;
   },
   resolve: MessageResolver = mSource,

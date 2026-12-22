@@ -6,6 +6,7 @@ import {
   deriveThreadQueueWorkflowState,
   resolveLatestMergeBackRun,
   queuedRunMoves,
+  queuedRunsOnThreadAccount,
   threadCanSteer,
   threadSupportsProviderHandoff,
 } from "./threadWorkflows.ts";
@@ -210,6 +211,30 @@ describe("thread workflows", () => {
     expect(
       state.queuedRuns.map(({ run, stopBlocksPromotion }) => [run.id, stopBlocksPromotion]),
     ).toEqual([["queued", blocked]]);
+  });
+
+  it("takes only the thread account's own queued messages to another account", () => {
+    const queued = (id: string, instanceId: string, message: object = {}) => ({
+      run: { id, status: "queued", userMessageId: id, modelSelection: { instanceId, model: "m" } },
+      message: { id, text: id, ...message },
+    });
+    const queue = [
+      queued("mine", "limited"),
+      queued("other-account", "spare"),
+      queued("follows-thread", "limited", { followsThreadSelection: true }),
+      queued("guest", "limited", { context: { guest: { text: "Hi" } } }),
+    ];
+    const runs = queuedRunsOnThreadAccount({
+      thread: { id: "thread", modelSelection: { instanceId: "limited", model: "m" } },
+      runs: queue.map(({ run }, ordinal) => ({ ...run, ordinal })),
+      messages: queue.map(({ message }) => message),
+      turnItems: [],
+      providerThreads: [],
+      providerTurns: [],
+      providerSessions: [],
+    } as never);
+
+    expect(runs.map(({ run }) => run.id)).toEqual(["mine"]);
   });
 
   it("marks queued runs that must start their own turn", () => {

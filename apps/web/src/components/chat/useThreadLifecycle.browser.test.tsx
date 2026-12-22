@@ -132,7 +132,10 @@ function RestoreBranchHarness(props: {
     composerRef: {
       current: {
         focusAtEnd: props.focusComposer,
-        getSendContext: () => ({ providerAvailable: true, selectedModelSelection: null }),
+        getSendContext: () => ({
+          providerAvailable: true,
+          selectedModelSelection: { instanceId: "codex", model: "gpt-5.4" },
+        }),
       },
     } as never,
     composerDraftTarget: { kind: "thread", ref: props.thread.activeThreadRef } as never,

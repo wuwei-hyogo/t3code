@@ -49,6 +49,7 @@ import { ThreadFind, ThreadFindCanvas } from "./chat/ThreadFindProvider";
 import { closeThreadFindIn, openThreadFind, useThreadFindOpen } from "./chat/threadFindStore";
 import { THREAD_FIND_BAR_RESERVED_HEIGHT } from "./chat/ThreadFindBar";
 import { useUsageLimitRecoveryBannerItem } from "./chat/UsageLimitRecoveryBanner";
+import { useSwitchAccountMenu } from "./chat/SwitchAccountMenu";
 import {
   isThreadEnvironmentLocked,
   resolveDraftHeroState,
@@ -3161,6 +3162,22 @@ export default function ChatView(props: ChatViewProps) {
     );
     return item ? [item] : [];
   });
+  const switchAccount = useSwitchAccountMenu({
+    environmentId,
+    thread:
+      limitRecoveryRun !== null &&
+      supportsProviderSwitchingViaHandoff &&
+      missingWorkspace === null &&
+      canOperateThread
+        ? activeThreadShell
+        : null,
+    projection: serverProjection,
+    providers: providerStatuses,
+    instanceEntries: providerInstanceEntries,
+    settings,
+    disabled: isSendBusy || isRevertingCheckpoint || activeEnvironmentUnavailable,
+    sendMessage: sendStandaloneCommand,
+  });
   const limitRecoveryBanner = useUsageLimitRecoveryBannerItem(
     limitRecoveryRun !== null && activeThreadShell !== null
       ? {
@@ -3177,6 +3194,7 @@ export default function ChatView(props: ChatViewProps) {
           recovery: activeThreadShell.limitRecovery ?? null,
           snoozedUntil: activeThreadShell.snoozedUntil,
           timestampFormat,
+          switchAccount,
           onChange: async (limitRecovery) => {
             const result = await updateThreadMetadata({
               environmentId,

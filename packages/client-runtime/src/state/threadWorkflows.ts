@@ -253,6 +253,21 @@ export function deriveThreadQueueWorkflowState(
   };
 }
 
+/**
+ * Queued messages to take along when the thread changes accounts. Each keeps the account it was
+ * written for, so it would otherwise wait for the one that ran out.
+ */
+export function queuedRunsOnThreadAccount(projection: Projection): ReadonlyArray<QueuedThreadRun> {
+  return deriveThreadQueueWorkflowState(projection).queuedRuns.filter(
+    ({ run, message }) =>
+      run.modelSelection.instanceId === projection.thread.modelSelection.instanceId &&
+      message !== undefined &&
+      message.followsThreadSelection !== true &&
+      // Editing a guest's message would replace the text that says who wrote it.
+      message.context?.guest === undefined,
+  );
+}
+
 /** A move inserts before the destination's successor. Null appends, undefined disables. */
 export function queuedRunMoves(
   queued: ReadonlyArray<{ readonly run: Pick<Run, "id"> }>,

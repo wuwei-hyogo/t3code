@@ -23,6 +23,7 @@ import {
   AuthOrchestrationOperateScope,
   AuthSourceControlWriteScope,
   type EnvironmentId,
+  type ModelSelection,
   type ProviderDriverKind,
   type ScopedThreadRef,
   type ThreadId,
@@ -563,16 +564,24 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
     messages,
   );
 
-  const sendStandaloneCommand = async (text: string, failureMessage: string) => {
-    if (!activeThread || !clientSettingsHydrated || sendInFlightRef.current) return;
+  /** Whether the server took the message. */
+  const sendStandaloneCommand = async (
+    text: string,
+    failureMessage: string,
+    /** Moves the thread to this selection. Without it, the composer's must be able to send. */
+    switchTo?: ModelSelection,
+  ): Promise<boolean> => {
+    if (!activeThread || !clientSettingsHydrated || sendInFlightRef.current) return false;
     const context = composerRef.current?.getSendContext();
-    if (!context?.providerAvailable) return;
+    const modelSelection =
+      switchTo ?? (context?.providerAvailable ? context.selectedModelSelection : undefined);
+    if (!modelSelection) return false;
 
     const threadId = activeThread.id;
     const messageId = newMessageId();
     const createdAt = new Date().toISOString();
     sendInFlightRef.current = true;
-    beginLocalDispatch();
+    beginLocalDispatch({ providerInstanceId: modelSelection.instanceId });
     setThreadError(threadId, null);
     setOptimisticUserMessages((messages) => [
       ...messages,
@@ -603,7 +612,7 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
             input: {
               threadId,
               message: { messageId, role: "user", text, attachments: [] },
-              modelSelection: context.selectedModelSelection,
+              modelSelection,
               runtimeMode,
               interactionMode: DEFAULT_INTERACTION_MODE,
               createdAt,
@@ -623,6 +632,7 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
       clearUsageLimitsFor(routeThreadKey);
     }
     sendInFlightRef.current = false;
+    return result._tag !== "Failure";
   };
   const sendStandaloneCommandStable = useStableCallback(sendStandaloneCommand);
   const activeGoal = activeThreadShell?.goal ?? null;
